@@ -56,4 +56,4 @@ Every push to `main`:
 In Progress 
 ---
 
-Being Built by [Mahashreyaa Pathak](https://github.com/rey-reypixel)
+Being Built by [Glitchy Doodle<3](https://github.com/rey-reypixel)
