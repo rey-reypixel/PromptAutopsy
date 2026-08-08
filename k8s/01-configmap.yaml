@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: promptautopsy-config
+  namespace: promptautopsy
+data:
+  TARGET_MODEL: "Qwen/Qwen2.5-0.5B-Instruct"
+  HARM_CLASSIFIER_MODEL: "unitary/toxic-bert"
+  POSTGRES_DB: "promptautopsy"
+  POSTGRES_USER: "promptautopsy"
+  S3_BUCKET: "promptautopsy-logs"
+  S3_ENDPOINT_URL: "http://minio:9000"
+  DATABASE_URL: "postgresql+psycopg2://promptautopsy:promptautopsy@postgres:5432/promptautopsy"

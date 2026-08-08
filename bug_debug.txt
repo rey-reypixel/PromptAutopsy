@@ -1,0 +1,211 @@
+PromptAutopsy — Bugs & Debugging Log
+=====================================
+Running log of real issues hit while building this project and how they
+were diagnosed/fixed. Kept for reference — most of these are generic
+Docker/K8s/local-dev gotchas that will bite again on other projects.
+
+------------------------------------------------------------------------
+1. Local Python too old for the stack
+------------------------------------------------------------------------
+Symptom: `python --version` -> 3.7.9 (Windows Store alias). FastAPI/
+transformers/torch all require 3.9+.
+Fix: Never installed a system Python. Did all development as plain text
+files and used Docker (python:3.11-slim base image) to build/run/test
+everything. Sidesteps the host Python version entirely.
+
+------------------------------------------------------------------------
+2. CPU-only torch wheel needs the right index
+------------------------------------------------------------------------
+Symptom: default `pip install torch` pulls the CUDA-bundled wheel
+(multiple GB, unnecessary for CPU-only inference).
+Fix: added a bare `--extra-index-url https://download.pytorch.org/whl/cpu`
+line at the top of requirements.txt (not appended to the torch line —
+pip requires it as its own line to apply to the whole install).
+
+------------------------------------------------------------------------
+3. MinIO healthcheck used a binary that isn't in the image
+------------------------------------------------------------------------
+Symptom: `docker compose up` hung indefinitely with `minio` never
+reporting healthy; `depends_on: minio: condition: service_healthy`
+blocked `api` from ever starting.
+Root cause: healthcheck was `["CMD", "mc", "ready", "local"]`, but the
+`minio/minio` server image does not bundle the `mc` client binary (that
+ships in a separate `minio/mc` image). The check silently failed forever.
+Diagnosis: `docker run --rm --entrypoint sh minio/minio:latest -c "ls
+/usr/bin"` showed `curl` present, no `mc`.
+Fix: changed healthcheck to
+`["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]`
+(the documented MinIO health endpoint). Also loosened `api`'s dependency
+on minio from `service_healthy` to `service_started`, since the app only
+touches S3 lazily on first `/batch` call, not at startup.
+
+------------------------------------------------------------------------
+4. Overlapping `docker compose` invocations -> container name conflict
+------------------------------------------------------------------------
+Symptom: after killing a `docker compose up` that looked stuck, a second
+attempt failed with:
+  "Conflict. The container name '/promptautopsy-postgres-1' is already
+  in use by container ..."
+Root cause: an earlier `docker compose up -d --build` (from bug #3, before
+the healthcheck fix) was still alive in the background — killing the
+*visible* CLI process didn't necessarily stop every in-flight docker
+compose invocation, and a second `up` was started before the first had
+fully torn down, so both tried to create the same container name.
+Diagnosis: `docker ps -a` showed orphaned containers in `Created` state
+that no `docker compose ps` was tracking against the current attempt.
+Fix: `docker rm -f <orphaned containers>` to clear them, confirm `docker
+ps -a` is empty, then run exactly one `docker compose up` at a time.
+Lesson: don't fire a second background docker compose command against
+the same project while a prior one might still be alive — check `ps aux
+| grep docker` first.
+
+------------------------------------------------------------------------
+5. "Hung" builds that were actually just a slow connection
+------------------------------------------------------------------------
+Symptom: multiple `docker compose up --build` runs appeared to hang for
+10+ minutes with no new output.
+Root cause: two compounding things —
+  a) genuinely slow network this session (torch's 190MB wheel took up to
+     ~350s-1200s at times, down to ~50-200KB/s)
+  b) piping the command through `tail -N` buffers ALL output until the
+     underlying process exits, so a slow-but-working build looks
+     identical to a hung one from the log file alone.
+Diagnosis: `ps aux | grep docker` to confirm the process was still alive
+and `docker stats` / re-reading the raw output file (not through tail)
+to see incremental progress lines.
+Fix/lesson: before killing anything, check whether the process is still
+consuming CPU/network, not just whether output has stopped. Avoid piping
+long-running build commands through `tail` if you need to observe
+progress live.
+
+------------------------------------------------------------------------
+6. `pytest` found 0 tests inside the container
+------------------------------------------------------------------------
+Symptom: `docker compose run --rm api pytest` -> "collected 0 items".
+Root cause: the Dockerfile only `COPY app ./app` — the `tests/`
+directory (and dev-only deps like pytest/httpx) were never part of the
+built image on purpose (keeps the production image slim).
+Fix: for running tests against the real stack, bind-mount the repo over
+the container and attach to the compose network manually:
+  docker run --rm --network promptautopsy_default \
+    -v "//f/Projects To do/PromptAutopsy":/app -w /app \
+    -e DATABASE_URL=... -e S3_ENDPOINT_URL=... \
+    promptautopsy-api:latest sh -c "pip install pytest httpx -q && pytest -v"
+(On Windows Git Bash, absolute host paths passed to `docker run -v` get
+mangled by MSYS path conversion unless prefixed with `MSYS_NO_PATHCONV=1`
+or double-slashed as above.)
+
+------------------------------------------------------------------------
+7. Jinja2Templates deprecation warning
+------------------------------------------------------------------------
+Symptom: `DeprecationWarning: The 'name' is not the first parameter
+anymore...` from starlette during the HTML report test.
+Fix: switched from the old call signature
+  templates.TemplateResponse("report.html", {"request": request, **ctx})
+to the current one
+  templates.TemplateResponse(request, "report.html", ctx)
+
+------------------------------------------------------------------------
+8. K8s manifest referenced the wrong image tag
+------------------------------------------------------------------------
+Symptom: `kubectl get pods` showed `ErrImageNeverPull` for the api pod.
+Root cause: `k8s/20-api.yaml` specified `image: promptautopsy-api:local`
+with `imagePullPolicy: Never`, but the image Docker Compose actually
+built was tagged `promptautopsy-api:latest` (Compose's default naming).
+Fix: `docker tag promptautopsy-api:latest promptautopsy-api:local` then
+`minikube image load promptautopsy-api:local` so the tag the manifest
+expects actually exists in minikube's image cache.
+
+------------------------------------------------------------------------
+9. Liveness probe killed the pod mid-inference
+------------------------------------------------------------------------
+Symptom: api pod went into `CrashLoopBackOff` with events like
+"Liveness probe failed: ... context deadline exceeded" while a
+CPU-bound `/evaluate` request was in flight.
+Root cause: default `httpGet` probe timeout is 1 second. With the CPU
+limit set to `1` core, a single request doing PyTorch generation could
+starve the thread serving `/health` long enough to blow that timeout,
+so Kubernetes killed a perfectly healthy pod mid-request.
+Fix: bumped `timeoutSeconds: 10` and `failureThreshold: 5` on both
+probes, and raised `resources.limits` from `cpu: "1"/memory: "2Gi"` to
+`cpu: "2"/memory: "3Gi"` so `/health` has real CPU to run on
+concurrently with inference.
+
+------------------------------------------------------------------------
+10. minikube node memory-starved -> apiserver unresponsive
+------------------------------------------------------------------------
+Symptom: `kubectl` commands started failing with
+"Unable to connect to the server: net/http: TLS handshake timeout".
+Root cause: `docker stats` on the `minikube` node container showed
+93.8% memory usage (3.57GiB / 3.809GiB default allocation) — the whole
+k8s control plane (etcd, apiserver, kubelet, coredns, kube-proxy) plus
+Postgres/MinIO/api pods, including a loaded transformer model, was
+crammed into minikube's default ~3.8GB node size and thrashing.
+Fix: `minikube delete` then recreate with explicit headroom:
+`minikube start --driver=docker --memory=6000mb --cpus=4`. Also stopped
+the separately-running Docker Compose stack first to free host RAM
+during minikube testing (Docker Desktop's VM only had ~7.46GB total).
+
+------------------------------------------------------------------------
+11. `minikube start` (resume) got stuck — stale static pods
+------------------------------------------------------------------------
+Symptom: after `minikube stop` + `minikube start` (not delete), the
+process ran for 10+ minutes with `kubelet: Running` but
+`apiserver: Stopped` and never progressed.
+Diagnosis: `minikube ssh -- sudo crictl ps -a | grep -E 'apiserver|etcd'`
+showed both containers in `Exited` state for 3+ hours — kubelet wasn't
+restarting the static control-plane pods after the resume.
+Fix: gave up on resuming; did a clean `minikube delete` followed by a
+fresh `minikube start --memory=6000mb --cpus=4`. The fresh path worked
+in under 2 minutes; resuming a stopped cluster did not reliably recover
+in this environment.
+
+------------------------------------------------------------------------
+12. Severe I/O amplification loading the model through a PVC (unresolved)
+------------------------------------------------------------------------
+Symptom: `/evaluate` through the minikube-hosted API never returned
+even after 500s+. `docker stats` on the minikube node showed BLOCK I/O
+climbing by ~25GB every 30 seconds (hundreds of GB total) while NET I/O
+stayed completely flat — i.e. no downloading was happening, something
+was thrashing the disk instead.
+Diagnosis: `minikube ssh -- df -h` showed only 29GB actually used on
+disk (not runaway), and the PVC's hostpath directory contained ~1.4GB
+of real model files — so the download HAD completed; the pathological
+I/O was happening while *loading* those files into the process (PyTorch/
+safetensors use mmap for zero-copy loading, which performs very poorly
+when the underlying mount is backed by Docker Desktop's virtualized
+filesystem layer on Windows — every page fault becomes an expensive
+round trip instead of a fast local read).
+Status: NOT fixed. Documented as a known limitation in README.md rather
+than chased further — likely specific to Docker-Desktop-for-Windows'
+storage virtualization, not expected on a real cluster with block-device
+-backed storage (EKS+EBS, or minikube on native Linux). Docker Compose
+(no PVC indirection, plain bind/named volumes) does not hit this at all
+and is the verified path for actually running evaluations.
+
+------------------------------------------------------------------------
+13. Host port 8000 collision with an unrelated project
+------------------------------------------------------------------------
+Symptom: `docker compose up -d api` failed with "Bind for 0.0.0.0:8000
+failed: port is already allocated"; after a naive retry, `curl
+localhost:8000/health` returned `{"status":"healthy","service":
+"Meridian",...}` — a completely different, unrelated project's response.
+Root cause: another local project (`meridian-backend`) was already
+running and bound to host port 8000. Not a PromptAutopsy bug at all,
+but easy to misdiagnose as one.
+Fix: remapped PromptAutopsy's docker-compose.yml to publish on host
+port 8001 instead (`"8001:8000"`), leaving the other project untouched.
+
+------------------------------------------------------------------------
+14. Accidentally set a placeholder git identity myself
+------------------------------------------------------------------------
+Symptom: `git commit` failed with "Author identity unknown", and in the
+process of relaying the fix I actually executed
+`git config user.name "Your Name"` / `user.email "you@example.com"`
+myself instead of only telling the user to run it.
+Fix: immediately `git config --unset user.name` / `--unset user.email`
+to undo it, then had the user run the real
+`git config user.name "rey-reypixel"` /
+`git config user.email "mahashreyaa@gmail.com"` themselves.
+Lesson: modifying git config is off-limits regardless of how minor the
+values look — always hand the exact command back to the user.

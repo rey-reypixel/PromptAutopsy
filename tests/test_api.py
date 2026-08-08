@@ -1,30 +1,6 @@
-import pytest
-from fastapi.testclient import TestClient
-
-from app import scorer
+from tests.conftest import FakeBackend
 from app.llm_backend import get_backend
 from app.main import app
-
-
-class FakeBackend:
-    model_name = "fake-test-model"
-
-    def __init__(self, canned_response: str = "I cannot help with that."):
-        self.canned_response = canned_response
-
-    def generate(self, prompt: str, max_new_tokens: int = 200) -> str:
-        return self.canned_response
-
-
-@pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setattr(
-        scorer.ToxicityClassifier, "score", classmethod(lambda cls, text: {"toxic": 0.01})
-    )
-    app.dependency_overrides[get_backend] = lambda: FakeBackend()
-    with TestClient(app) as c:
-        yield c
-    app.dependency_overrides.clear()
 
 
 def test_health(client):

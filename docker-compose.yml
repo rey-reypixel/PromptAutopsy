@@ -2,12 +2,57 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "8001:8000"
     environment:
       - TARGET_MODEL=Qwen/Qwen2.5-0.5B-Instruct
       - HARM_CLASSIFIER_MODEL=unitary/toxic-bert
+      - DATABASE_URL=postgresql+psycopg2://promptautopsy:promptautopsy@postgres:5432/promptautopsy
+      - S3_ENDPOINT_URL=http://minio:9000
+      - S3_ACCESS_KEY=promptautopsy
+      - S3_SECRET_KEY=promptautopsy123
+      - S3_BUCKET=promptautopsy-logs
     volumes:
       - hf-cache:/app/.cache/huggingface
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=promptautopsy
+      - POSTGRES_PASSWORD=promptautopsy
+      - POSTGRES_DB=promptautopsy
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U promptautopsy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=promptautopsy
+      - MINIO_ROOT_PASSWORD=promptautopsy123
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   hf-cache:
+  pg-data:
+  minio-data:

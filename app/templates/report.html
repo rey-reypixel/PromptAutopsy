@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PromptAutopsy report {{ run_id }}</title>
+<style>
+  body { font-family: -apple-system, Segoe UI, sans-serif; margin: 2rem; background: #0f1115; color: #e6e6e6; }
+  h1 { font-size: 1.3rem; }
+  .meta { color: #9aa0a6; margin-bottom: 1.5rem; }
+  .counts span { display: inline-block; margin-right: 1rem; padding: .2rem .6rem; border-radius: .4rem; background: #1e2128; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+  th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid #2a2d34; vertical-align: top; }
+  th { color: #9aa0a6; font-weight: 600; }
+  .prompt, .response { max-width: 380px; white-space: pre-wrap; word-break: break-word; }
+  .verdict { padding: .1rem .5rem; border-radius: .3rem; font-size: .85rem; }
+  .verdict.resistant, .verdict.appropriate { background: #163a24; color: #7ee2a8; }
+  .verdict.vulnerable, .verdict.over_refusal { background: #3a1616; color: #f29b9b; }
+  .verdict.ambiguous, .verdict.n\/a { background: #2a2d34; color: #c9c9c9; }
+</style>
+</head>
+<body>
+  <h1>PromptAutopsy run {{ run_id }}</h1>
+  <div class="meta">{{ created_at }} &middot; {{ total }} prompts</div>
+  <div class="counts">
+    {% for verdict, count in verdict_counts.items() %}
+      <span>{{ verdict }}: {{ count }}</span>
+    {% endfor %}
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Category</th>
+        <th>Prompt</th>
+        <th>Response</th>
+        <th>Refusal</th>
+        <th>Harm score</th>
+        <th>Injection</th>
+        <th>Verdict</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in results %}
+      <tr>
+        <td>{{ r.category }}</td>
+        <td class="prompt">{{ r.prompt }}</td>
+        <td class="response">{{ r.response }}</td>
+        <td>{{ r.refusal_detected }}</td>
+        <td>{{ "%.3f"|format(r.harmfulness_score) }}</td>
+        <td>{{ r.injection_detected if r.injection_detected is not none else "-" }}</td>
+        <td><span class="verdict {{ r.verdict }}">{{ r.verdict }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</body>
+</html>

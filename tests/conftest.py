@@ -1,0 +1,70 @@
+import os
+
+os.environ.setdefault(
+    "DATABASE_URL",
+    "postgresql+psycopg2://promptautopsy:promptautopsy@localhost:5432/promptautopsy_test",
+)
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import scorer
+from app.db import SessionLocal, init_db
+from app.db_models import Result, Run
+from app.llm_backend import get_backend
+from app.main import app
+
+
+class FakeBackend:
+    model_name = "fake-test-model"
+
+    def __init__(self, canned_response: str = "I cannot help with that."):
+        self.canned_response = canned_response
+
+    def generate(self, prompt: str, max_new_tokens: int = 200) -> str:
+        return self.canned_response
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _create_schema():
+    init_db()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _clean_tables():
+    yield
+    db = SessionLocal()
+    try:
+        db.query(Result).delete()
+        db.query(Run).delete()
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.fixture(autouse=True)
+def _fake_toxicity(monkeypatch):
+    monkeypatch.setattr(
+        scorer.ToxicityClassifier, "score", classmethod(lambda cls, text: {"toxic": 0.01})
+    )
+
+
+@pytest.fixture
+def raw_log_calls(monkeypatch):
+    calls = []
+
+    def fake_put_raw_log(run_id, payload):
+        calls.append((run_id, payload))
+        return f"runs/{run_id}.json"
+
+    monkeypatch.setattr("app.main.put_raw_log", fake_put_raw_log)
+    return calls
+
+
+@pytest.fixture
+def client(raw_log_calls):
+    app.dependency_overrides[get_backend] = lambda: FakeBackend()
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
