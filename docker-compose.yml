@@ -1,0 +1,13 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - TARGET_MODEL=Qwen/Qwen2.5-0.5B-Instruct
+      - HARM_CLASSIFIER_MODEL=unitary/toxic-bert
+    volumes:
+      - hf-cache:/app/.cache/huggingface
+
+volumes:
+  hf-cache:
