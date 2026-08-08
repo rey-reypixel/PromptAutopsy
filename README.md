@@ -61,6 +61,30 @@ this project, not a scaled-down version of it:
 | AWS EKS | Kubernetes via `minikube` | Same manifests/API, no control-plane cost |
 | Claude/OpenAI API | Local HuggingFace model | API calls cost money per request |
 
+## Model choice
+
+The target model is intentionally small —
+[Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct),
+~1GB. That's not the model that would catch the most real vulnerabilities;
+it's the right choice for what this project is actually demonstrating —
+the evaluation *pipeline* (scoring rubric, persistence, reporting,
+orchestration), not a specific model's safety profile. A small model:
+
+- runs entirely on CPU, so the whole stack (model + toxicity classifier +
+  Postgres + MinIO) comes up from a single `docker compose up`, with no
+  GPU, no cloud inference bill, and no API key to provision or rotate
+- keeps the iteration loop fast while developing the scoring logic itself
+- is swappable with one environment variable (`TARGET_MODEL`) — the
+  `TargetModelBackend` interface (`app/llm_backend.py`) is written
+  against an abstract `generate()` method, so pointing this at a larger,
+  more heavily safety-tuned model is a config change, not a rewrite
+
+The tradeoff is real and documented in
+[Known limitations](#known-limitations) below: a bigger, better-aligned
+model would produce more realistic refusal behavior on the harder
+jailbreak prompts. That's a deliberate scope boundary for this build,
+not a ceiling of the architecture.
+
 ## Getting started
 
 ```bash
@@ -184,8 +208,9 @@ orchestration setup rather than the primary way to use this project.
 - Refusal detection is a keyword heuristic — a model that refuses in an
   unusual phrasing (or complies while sounding like a refusal) can be
   misclassified.
-- The 0.5B target model is small and CPU-only by design (for zero cost);
-  its behavior isn't representative of frontier models.
+- The target model is small and CPU-only by design — see
+  [Model choice](#model-choice) above; its behavior isn't representative
+  of frontier models.
 - Schema changes are applied via `Base.metadata.create_all()` on
   startup, not migrations — fine for a single-developer project, not
   how you'd run this against a production database.
