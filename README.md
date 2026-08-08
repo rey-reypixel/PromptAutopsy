@@ -167,8 +167,7 @@ exhaustive.
 ## Kubernetes (minikube)
 
 [`k8s/`](k8s/) has manifests for the same three services (`api`,
-`postgres`, `minio`), namespaced, with PVCs for Postgres data, MinIO
-data, and the HuggingFace model cache:
+`postgres`, `minio`), namespaced, with PVCs for Postgres and MinIO data:
 
 ```bash
 minikube start --driver=docker --memory=6000mb --cpus=4
@@ -180,20 +179,32 @@ kubectl get pods -n promptautopsy
 minikube service api -n promptautopsy --url
 ```
 
-This was verified on this machine: the manifests apply cleanly, all
-three pods reach `Running` and stay healthy, and `/health` responds
-correctly through the cluster's `NodePort` service. **Sustained model
-inference through the cluster, however, was not reliably verified on
-this machine** — running `/evaluate`/`/batch` triggered severe I/O
-amplification (hundreds of GB of block I/O to load ~1.5 GB of model
-weights) that appears specific to PyTorch's memory-mapped model loading
-running over a PVC on Docker Desktop's virtualized storage layer on
-Windows. This is a storage-driver interaction, not a bug in the
-manifests — a real cluster with block-device-backed storage (EKS +
-EBS, or `minikube` on native Linux) would not be expected to hit it.
-**Docker Compose is the verified, recommended path for actually running
-evaluations**; treat the Kubernetes manifests as a demonstration of
-orchestration setup rather than the primary way to use this project.
+All three pods reach `Running` and stay healthy, `/health` responds
+correctly through the cluster's `NodePort` service, and a single
+`/evaluate` request completes cleanly end-to-end (~110s cold, including
+model download) — verified on this machine. Getting there took fixing
+three real bugs, all documented in [`bug_debug.txt`](bug_debug.txt):
+
+- The model cache uses `emptyDir`, not a PVC. PyTorch's memory-mapped
+  model loading over a PVC (backed by minikube's hostpath-provisioner)
+  caused severe I/O amplification on Docker Desktop for Windows —
+  hundreds of GB of block I/O to load ~1.5GB of weights. `emptyDir`
+  avoids the extra storage-virtualization layer entirely; the tradeoff
+  is the model re-downloads on every pod restart instead of persisting.
+- The liveness probe's grace window is widened (`timeoutSeconds: 15`,
+  `failureThreshold: 30`) — the default was tight enough that a
+  CPU-bound request could starve the health-check thread and get the
+  pod killed mid-request.
+- The memory limit is `4Gi`, not `3Gi` — a `/batch` run doing many
+  sequential generations got `OOMKilled` at the lower limit.
+
+**Open question, not yet resolved:** a full 16-prompt `/batch` call did
+not complete within 15 minutes even with all three fixes applied — the
+pod stayed healthy throughout (0 restarts), so this looks like genuine
+sequential runtime on a small CPU-only model rather than a bug, but it
+wasn't confirmed to finish. **Docker Compose is the verified path for
+running the full batch suite**; use the Kubernetes manifests for single
+evals or as an orchestration demonstration until this is chased further.
 
 ## Known limitations
 
@@ -252,17 +263,25 @@ to run on GitHub's hosted runners.
       `GET /report/{run_id}`
 - [x] Raw request/response logs to local MinIO instead of real S3
 - [x] Kubernetes manifests for local orchestration via `minikube`
-- [ ] Diagnose/fix the mmap I/O amplification under Docker-Desktop-on-
-      Windows so `minikube` is fully verified for live inference too
+- [x] Diagnose/fix the mmap I/O amplification under Docker-Desktop-on-
+      Windows — fixed via `emptyDir` instead of a PVC for the model
+      cache; single `/evaluate` requests verified working through
+      `minikube`
+- [ ] Confirm a full `/batch` run (16 prompts, sequential) completes
+      through `minikube` in reasonable time — didn't finish within 15
+      minutes in testing; pod stayed healthy throughout, so this looks
+      like a runtime/scaling question rather than a bug
 - [ ] Optional pluggable API backend (Claude/OpenAI) behind the same
       `TargetModelBackend` interface, off by default since it isn't free
 
 ## Status
 
-Batch runs, persistence (Postgres), object storage (MinIO), and
-Kubernetes manifests are built and verified via Docker Compose.
-Kubernetes deployment works structurally but has an open, documented
-storage-performance caveat on this dev machine.
+Batch runs, persistence (Postgres), object storage (MinIO) are built
+and verified via Docker Compose. Kubernetes manifests are built and
+verified for single-request inference (the original storage bug is
+fixed); a full-suite `/batch` run through `minikube` is still an open
+question. Docker Compose remains the recommended path for running the
+full evaluation suite.
 
 ---
 

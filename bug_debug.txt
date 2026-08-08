@@ -176,12 +176,21 @@ safetensors use mmap for zero-copy loading, which performs very poorly
 when the underlying mount is backed by Docker Desktop's virtualized
 filesystem layer on Windows — every page fault becomes an expensive
 round trip instead of a fast local read).
-Status: NOT fixed. Documented as a known limitation in README.md rather
-than chased further — likely specific to Docker-Desktop-for-Windows'
-storage virtualization, not expected on a real cluster with block-device
--backed storage (EKS+EBS, or minikube on native Linux). Docker Compose
-(no PVC indirection, plain bind/named volumes) does not hit this at all
-and is the verified path for actually running evaluations.
+Status: FIXED (see update below). Docker Compose (no PVC indirection,
+plain bind/named volumes) never hit this at all and remains the
+recommended path for full evaluation runs.
+
+UPDATE — root cause confirmed and fixed: swapped the `hf-cache` volume
+in k8s/20-api.yaml from a PVC (`persistentVolumeClaim`) to `emptyDir`.
+This removes the extra storage-virtualization hop the PVC/hostpath-
+provisioner path introduces. Verified with `docker stats` on the
+minikube node: with the PVC, block I/O climbed by tens of GB every 30s
+with flat network I/O (pure amplification, no real work); with
+`emptyDir`, the same request showed steady, proportional network I/O
+(a normal download) and block I/O that plateaued once loading
+finished — a single `/evaluate` request completed cleanly in ~110s.
+Tradeoff: the model cache no longer persists across pod restarts (has
+to re-download each time) — acceptable for a dev/demo cluster.
 
 ------------------------------------------------------------------------
 13. Host port 8000 collision with an unrelated project
@@ -209,3 +218,80 @@ to undo it, then had the user run the real
 `git config user.email "mahashreyaa@gmail.com"` themselves.
 Lesson: modifying git config is off-limits regardless of how minor the
 values look — always hand the exact command back to the user.
+
+------------------------------------------------------------------------
+15. Liveness probe still killed the pod on long batch requests
+------------------------------------------------------------------------
+Symptom: after fixing #12 (emptyDir), a single `/evaluate` worked fine,
+but a `/batch` run against 16 sequential prompts got the pod killed
+mid-request with 0 warning in the response (client saw "empty reply
+from server").
+Root cause: the liveness probe grace window from fix #9
+(`timeoutSeconds: 10`, `failureThreshold: 5` ≈ 50s of tolerance) was
+sized for a single request, not a `/batch` call that runs many
+CPU-bound generations back to back and can starve the health-check
+thread for much longer.
+Fix: widened to `timeoutSeconds: 15`, `failureThreshold: 30` (~10 min
+of tolerance) in k8s/20-api.yaml.
+
+------------------------------------------------------------------------
+16. OOMKilled during a long batch run
+------------------------------------------------------------------------
+Symptom: after fix #15, a `/batch` run still killed the pod —
+`kubectl describe pod` showed `Last State: Terminated, Reason:
+OOMKilled, Exit Code: 137`.
+Root cause: the 3Gi memory limit (set in fix #9) was enough for a
+single request but not enough once both models were loaded plus
+activations/state accumulated across many sequential generations in
+one long-running process.
+Fix: raised the memory limit from `3Gi` to `4Gi` in k8s/20-api.yaml.
+
+------------------------------------------------------------------------
+17. `minikube image load` silently skips stale-tagged images
+------------------------------------------------------------------------
+Symptom: after rebuilding the Docker image with new code (the expanded
+16-prompt suite) and running `minikube image load promptautopsy-api:
+local`, the pod kept running the OLD code — `/prompts` returned the
+original 9 prompts, not 16, and a completed `/batch` run in Postgres
+showed `total_prompts: 9`.
+Root cause: `minikube image load <tag>` appears to skip re-loading if
+it already has an image cached under that exact tag, even if the
+underlying image content changed on the host. It doesn't compare
+digests/IDs.
+Diagnosis: `minikube ssh -- docker images --digests promptautopsy-api`
+showed an image several hours old, while `docker images --digests` on
+the host showed one built minutes ago — different IMAGE IDs under the
+same tag.
+Fix: `minikube image rm promptautopsy-api:local` before reloading. This
+fails while a container is using the image ("must force"), so scale
+the deployment to 0 first (`kubectl scale deployment/api -n
+promptautopsy --replicas=0`), remove the image, reload the fresh one,
+then scale back to 1. Lesson: always verify the image actually changed
+inside the cluster (compare IMAGE ID/digest, or check a code-visible
+signal like `/prompts`) before trusting `minikube image load` did
+anything — don't assume the reload took effect just because the
+command exited 0.
+
+------------------------------------------------------------------------
+18. Full 16-prompt /batch still didn't complete through minikube
+    (unresolved, not a bug per se)
+------------------------------------------------------------------------
+Symptom: even with fixes #12, #15, and #16 all applied and a verified-
+fresh image loaded, a full `/batch` call against the 16-prompt suite
+did not return within 15 minutes. The pod stayed healthy the entire
+time (0 restarts, steady ~200%+ CPU, flat/proportional memory and I/O)
+— this doesn't look like a crash or a repeat of any prior bug, just
+slow: 16 sequential CPU-only generations on a small model, with no
+GPU and limited CPU allocation, legitimately takes a long time.
+Status: NOT resolved, not fully diagnosed as "just slow" vs. something
+subtler — stopped chasing it to avoid an open-ended debugging session.
+A 9-prompt batch (on an older image) DID complete successfully earlier
+in the same environment, which is evidence the pipeline itself works
+end-to-end through minikube; whether 16 prompts specifically would
+finish given enough time (20 min? 30?) is unknown. Docker Compose
+remains the verified path for running the full suite. If revisited: the
+real production fix for a request that can take many minutes is to
+make `/batch` asynchronous (return a job ID immediately, process in the
+background, poll for completion) rather than block a single HTTP
+request — this is arguably a better design regardless of the
+minikube-specific timing question.

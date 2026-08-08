@@ -1,14 +1,3 @@
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: hf-cache-pvc
-  namespace: promptautopsy
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources:
-    requests:
-      storage: 5Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,17 +33,31 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 10
           livenessProbe:
+            # /batch runs prompts sequentially and can take several
+            # minutes end-to-end (esp. on first run, downloading models).
+            # Generous grace window (~10 min) so a long batch doesn't
+            # starve the health-check thread long enough to trip a kill.
             httpGet: { path: /health, port: 8000 }
             initialDelaySeconds: 20
             periodSeconds: 20
-            timeoutSeconds: 10
-            failureThreshold: 5
+            timeoutSeconds: 15
+            failureThreshold: 30
           resources:
-            requests: { cpu: "500m", memory: "512Mi" }
-            limits: { cpu: "2", memory: "3Gi" }
+            # 3Gi was enough for a single /evaluate but got OOMKilled
+            # partway through a 16-prompt /batch run (both models loaded
+            # + per-request activations add up over a long sequential run).
+            requests: { cpu: "500m", memory: "1Gi" }
+            limits: { cpu: "2", memory: "4Gi" }
       volumes:
+        # emptyDir, not a PVC: PyTorch's mmap-based model loading over a
+        # minikube hostpath-provisioner PVC caused severe I/O amplification
+        # on Docker Desktop for Windows (see bug_debug.txt #12). emptyDir
+        # avoids that extra storage layer entirely — the tradeoff is the
+        # model re-downloads (~1.5GB) on every pod restart instead of
+        # persisting, which is an acceptable cost for a dev/demo cluster.
         - name: hf-cache
-          persistentVolumeClaim: { claimName: hf-cache-pvc }
+          emptyDir:
+            sizeLimit: 5Gi
 ---
 apiVersion: v1
 kind: Service
