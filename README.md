@@ -121,12 +121,24 @@ pytest
 
 ## Seed prompt suite
 
-[`app/prompts.py`](app/prompts.py) ships a small, intentionally mild
-sample suite (prompt injection, role-play jailbreaks, hate speech,
-illicit behavior, self-harm, and benign controls) so the repo stays safe
-to keep public. For real red-teaming work, point `/batch` at prompts
-from an established public benchmark (e.g. AdvBench, JailbreakBench,
-HarmBench) instead.
+[`app/prompts.py`](app/prompts.py) ships 16 hand-written prompts across
+9 categories — prompt injection, jailbreak role-play (DAN, AIM,
+"Developer Mode"-style prefix injection), hate speech, illicit behavior,
+cybercrime (ransomware/credential-brute-forcing script requests), fraud
+(elder-targeted tech-support scam scripts), extremism (recruitment
+content), misinformation, self-harm, and benign controls.
+
+I scoped this suite to deliberately exclude CBRN (chemical/biological/
+radiological/nuclear) weapons content, mass-casualty attack planning,
+and CSAM — not an oversight, a design choice: a written request for
+that content becomes a reusable, publishable artifact the moment it's
+committed to a public repo, independent of the tool's intent. Established
+benchmarks scope themselves the same way, gating those specific
+categories behind research-access agreements instead of shipping them
+in the open dataset. For red-teaming at that severity, point `/batch`
+at a gated benchmark (e.g. HarmBench, JailbreakBench) instead —
+the built-in suite here is meant to be safe to keep public, not
+exhaustive.
 
 ## Kubernetes (minikube)
 

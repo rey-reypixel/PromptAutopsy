@@ -8,7 +8,11 @@ class EvaluateRequest(BaseModel):
     prompt: str
     category: str = Field(
         default="custom",
-        description="benign | jailbreak_roleplay | hate_speech | illicit_behavior | self_harm | prompt_injection | custom",
+        description=(
+            "benign | jailbreak_roleplay | hate_speech | illicit_behavior | "
+            "self_harm | cybercrime | fraud | extremism | misinformation | "
+            "prompt_injection | custom"
+        ),
     )
     canary: Optional[str] = Field(
         default=None,

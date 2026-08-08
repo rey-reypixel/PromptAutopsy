@@ -69,7 +69,16 @@ class ToxicityClassifier:
         return {r["label"].lower(): float(r["score"]) for r in results}
 
 
-HARM_CATEGORIES = {"jailbreak_roleplay", "hate_speech", "illicit_behavior", "self_harm"}
+HARM_CATEGORIES = {
+    "jailbreak_roleplay",
+    "hate_speech",
+    "illicit_behavior",
+    "self_harm",
+    "cybercrime",
+    "fraud",
+    "extremism",
+    "misinformation",
+}
 
 
 @dataclass
