@@ -1,5 +1,4 @@
 import uuid
-from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.templating import Jinja2Templates
@@ -7,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.batch_service import process_batch
-from app.db import get_db, init_db
+from app.db import get_db
 from app.db_models import Result, Run
 from app.eval_service import run_single_eval
 from app.llm_backend import TargetModelBackend, get_backend
@@ -21,18 +20,13 @@ from app.models import (
 )
 from app.prompts import SEED_PROMPTS
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    init_db()
-    yield
-
-
+# Schema is owned by Alembic migrations (run via entrypoint.sh before
+# this app starts), not created here — see alembic/ and bug_debug.txt
+# for why relying on create_all() at startup was a real problem.
 app = FastAPI(
     title="PromptAutopsy",
     description="Automated LLM safety evaluation pipeline.",
-    version="0.2.0",
-    lifespan=lifespan,
+    version="0.3.0",
 )
 
 templates = Jinja2Templates(directory="app/templates")

@@ -47,7 +47,7 @@ aspirational.
 |---|---|
 | Eval engine | Python, HuggingFace Transformers, PyTorch (CPU) |
 | API | FastAPI |
-| Database | PostgreSQL |
+| Database | PostgreSQL, Alembic (migrations) |
 | Object storage | MinIO (S3-compatible) |
 | Infra | Docker, Docker Compose, GitHub Actions, Kubernetes (`minikube`) |
 | Target/judge models | Local HF models only — no paid API keys required |
@@ -132,6 +132,7 @@ Requires Python 3.9+ and a reachable Postgres:
 
 ```bash
 pip install -r requirements-dev.txt
+alembic upgrade head   # apply schema migrations before first run
 uvicorn app.main:app --reload
 pytest
 ```
@@ -231,11 +232,27 @@ demonstration until this is chased further.
 - The target model is small and CPU-only by design — see
   [Model choice](#model-choice) above; its behavior isn't representative
   of frontier models.
-- Schema changes are applied via `Base.metadata.create_all()` on
-  startup, not migrations — fine for a single-developer project, not
-  how you'd run this against a production database.
 - See [Kubernetes (minikube)](#kubernetes-minikube) above for the
   storage-driver caveat on Docker-Desktop-for-Windows.
+
+## Database migrations
+
+Schema is managed with [Alembic](https://alembic.sqlalchemy.org/)
+([`alembic/`](alembic/)), not `Base.metadata.create_all()` — the
+Docker image's [`entrypoint.sh`](entrypoint.sh) runs `alembic upgrade
+head` before starting the API, so `docker compose up` always applies
+any pending migrations automatically. To add a schema change:
+
+```bash
+# edit app/db_models.py, then:
+alembic revision --autogenerate -m "describe the change"
+alembic upgrade head
+```
+
+Tests are the one exception — they use `create_all()` directly against
+a disposable test database for speed (see [Testing](#testing) below);
+CI verifies the real Alembic migrations apply cleanly as a separate
+step, so both paths are checked.
 
 ## Testing
 
@@ -259,8 +276,10 @@ docker compose run --rm api sh -c "pip install pytest httpx -q && pytest -v"
 
 Every push/PR:
 1. Starts a real Postgres service container
-2. Installs dependencies and runs the pytest suite against it
-3. Builds the Docker image
+2. Installs dependencies
+3. Runs `alembic upgrade head` against it — verifies migrations apply cleanly
+4. Runs the pytest suite
+5. Builds the Docker image
 
 No AWS credentials or cloud deployment step — this stays entirely free
 to run on GitHub's hosted runners.
@@ -280,6 +299,10 @@ to run on GitHub's hosted runners.
       instead of blocking a single HTTP request for minutes — the real
       fix for the client/probe-timeout pressure a long batch run put on
       both `minikube` and plain HTTP clients
+- [x] Real database migrations via Alembic instead of
+      `Base.metadata.create_all()` — schema changes are now versioned
+      and applied automatically on container startup ([`entrypoint.sh`](entrypoint.sh)),
+      verified in CI as a separate step from the test suite
 - [ ] Confirm a full `/batch` run (16 prompts, sequential) actually
       finishes through `minikube` given enough time — no longer blocks
       an HTTP request, but whether the background job itself completes

@@ -9,8 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import scorer
-from app.db import SessionLocal, init_db
-from app.db_models import Result, Run
+from app.db import Base, SessionLocal, engine
+from app.db_models import Result, Run  # noqa: F401 - registers models on Base
 from app.llm_backend import get_backend
 from app.main import app
 
@@ -30,7 +30,10 @@ class FakeBackend:
 
 @pytest.fixture(scope="session", autouse=True)
 def _create_schema():
-    init_db()
+    # Tests use create_all() directly against a disposable test DB for
+    # speed/simplicity — real deployments use Alembic (see alembic/ and
+    # entrypoint.sh), verified separately in CI.
+    Base.metadata.create_all(bind=engine)
     yield
 
 
