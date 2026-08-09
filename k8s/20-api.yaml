@@ -28,7 +28,7 @@ spec:
             - name: hf-cache
               mountPath: /app/.cache/huggingface
           readinessProbe:
-            httpGet: { path: /health, port: 8000 }
+            httpGet: { path: /api/health, port: 8000 }
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 10
@@ -37,7 +37,7 @@ spec:
             # minutes end-to-end (esp. on first run, downloading models).
             # Generous grace window (~10 min) so a long batch doesn't
             # starve the health-check thread long enough to trip a kill.
-            httpGet: { path: /health, port: 8000 }
+            httpGet: { path: /api/health, port: 8000 }
             initialDelaySeconds: 20
             periodSeconds: 20
             timeoutSeconds: 15

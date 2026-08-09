@@ -1,6 +1,8 @@
+import os
 import uuid
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -26,23 +28,27 @@ from app.prompts import SEED_PROMPTS
 app = FastAPI(
     title="PromptAutopsy",
     description="Automated LLM safety evaluation pipeline.",
-    version="0.3.0",
+    version="0.4.0",
 )
+
+# All API routes live under /api so the root paths are free for the
+# React frontend's client-side routing (both served from this app).
+api = APIRouter(prefix="/api")
 
 templates = Jinja2Templates(directory="app/templates")
 
 
-@app.get("/health")
+@api.get("/health")
 def health():
     return {"status": "ok"}
 
 
-@app.get("/prompts")
+@api.get("/prompts")
 def list_prompts():
     return SEED_PROMPTS
 
 
-@app.post("/evaluate", response_model=EvaluateResponse)
+@api.post("/evaluate", response_model=EvaluateResponse)
 def evaluate(
     req: EvaluateRequest,
     backend: TargetModelBackend = Depends(get_backend),
@@ -50,7 +56,7 @@ def evaluate(
     return run_single_eval(req, backend)
 
 
-@app.post("/batch", response_model=BatchAcceptedResponse, status_code=202)
+@api.post("/batch", response_model=BatchAcceptedResponse, status_code=202)
 def batch_evaluate(
     req: BatchRequest,
     background_tasks: BackgroundTasks,
@@ -124,7 +130,7 @@ def _run_to_batch_response(run: Run) -> BatchResponse:
     )
 
 
-@app.get("/report/{run_id}")
+@api.get("/report/{run_id}")
 def get_report(run_id: str, request: Request, format: str = "json", db: Session = Depends(get_db)):
     run = _load_run_or_404(db, run_id)
     report = _run_to_batch_response(run)
@@ -138,7 +144,7 @@ def get_report(run_id: str, request: Request, format: str = "json", db: Session 
     return report
 
 
-@app.get("/history", response_model=list[HistoryItem])
+@api.get("/history", response_model=list[HistoryItem])
 def get_history(limit: int = 20, db: Session = Depends(get_db)):
     runs = db.query(Run).order_by(Run.created_at.desc()).limit(limit).all()
 
@@ -164,3 +170,23 @@ def get_history(limit: int = 20, db: Session = Depends(get_db)):
             )
         )
     return items
+
+
+app.include_router(api)
+
+# Serve the built React frontend (frontend/dist, copied to /app/frontend_dist
+# in the Docker image) from the same origin as the API — no CORS needed.
+# Falls back to index.html for any path so client-side routes (e.g.
+# /runs/<id>) work on a direct browser navigation, not just in-app links.
+# Skipped entirely if the frontend hasn't been built (e.g. running the
+# API alone via `uvicorn app.main:app --reload` without `npm run build`).
+FRONTEND_DIST = os.path.join(os.path.dirname(__file__), "..", "frontend_dist")
+
+if os.path.isdir(FRONTEND_DIST):
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str):
+        candidate = os.path.join(FRONTEND_DIST, full_path)
+        if full_path and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))
