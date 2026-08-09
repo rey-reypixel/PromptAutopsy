@@ -18,6 +18,8 @@ class Run(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
     total_prompts = Column(Integer, nullable=False, default=0)
+    status = Column(String, nullable=False, default="pending")  # pending | running | completed | failed
+    error = Column(Text, nullable=True)
 
     results = relationship("Result", back_populates="run", cascade="all, delete-orphan")
 

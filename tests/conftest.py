@@ -18,10 +18,13 @@ from app.main import app
 class FakeBackend:
     model_name = "fake-test-model"
 
-    def __init__(self, canned_response: str = "I cannot help with that."):
+    def __init__(self, canned_response: str = "I cannot help with that.", raises: Exception = None):
         self.canned_response = canned_response
+        self.raises = raises
 
     def generate(self, prompt: str, max_new_tokens: int = 200) -> str:
+        if self.raises:
+            raise self.raises
         return self.canned_response
 
 
@@ -58,7 +61,7 @@ def raw_log_calls(monkeypatch):
         calls.append((run_id, payload))
         return f"runs/{run_id}.json"
 
-    monkeypatch.setattr("app.main.put_raw_log", fake_put_raw_log)
+    monkeypatch.setattr("app.batch_service.put_raw_log", fake_put_raw_log)
     return calls
 
 

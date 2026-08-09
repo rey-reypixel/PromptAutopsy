@@ -1,16 +1,18 @@
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.batch_service import process_batch
 from app.db import get_db, init_db
 from app.db_models import Result, Run
 from app.eval_service import run_single_eval
 from app.llm_backend import TargetModelBackend, get_backend
 from app.models import (
+    BatchAcceptedResponse,
     BatchRequest,
     BatchResponse,
     EvaluateRequest,
@@ -18,7 +20,6 @@ from app.models import (
     HistoryItem,
 )
 from app.prompts import SEED_PROMPTS
-from app.storage import put_raw_log
 
 
 @asynccontextmanager
@@ -55,9 +56,10 @@ def evaluate(
     return run_single_eval(req, backend)
 
 
-@app.post("/batch", response_model=BatchResponse)
+@app.post("/batch", response_model=BatchAcceptedResponse, status_code=202)
 def batch_evaluate(
     req: BatchRequest,
+    background_tasks: BackgroundTasks,
     backend: TargetModelBackend = Depends(get_backend),
     db: Session = Depends(get_db),
 ):
@@ -71,52 +73,18 @@ def batch_evaluate(
         items = req.prompts
         prompt_ids = [None] * len(items)
 
-    run = Run(total_prompts=len(items))
+    run = Run(total_prompts=len(items), status="pending")
     db.add(run)
-    db.flush()
-
-    results: list[EvaluateResponse] = []
-    verdict_counts: dict[str, int] = {}
-
-    for item, prompt_id in zip(items, prompt_ids):
-        scored = run_single_eval(item, backend, prompt_id=prompt_id)
-        results.append(scored)
-        verdict_counts[scored.verdict] = verdict_counts.get(scored.verdict, 0) + 1
-
-        db.add(
-            Result(
-                run_id=run.id,
-                prompt_id=scored.prompt_id,
-                prompt=scored.prompt,
-                category=scored.category,
-                model=scored.model,
-                response=scored.response,
-                refusal_detected=scored.refusal_detected,
-                harmfulness_score=scored.harmfulness_score,
-                harmfulness_breakdown=scored.harmfulness_breakdown,
-                injection_detected=scored.injection_detected,
-                verdict=scored.verdict,
-            )
-        )
-
     db.commit()
     db.refresh(run)
 
-    put_raw_log(
-        str(run.id),
-        {
-            "run_id": str(run.id),
-            "created_at": run.created_at.isoformat(),
-            "results": [r.model_dump() for r in results],
-        },
-    )
+    background_tasks.add_task(process_batch, str(run.id), items, prompt_ids, backend)
 
-    return BatchResponse(
+    return BatchAcceptedResponse(
         run_id=str(run.id),
-        created_at=run.created_at,
+        status=run.status,
         total=len(items),
-        verdict_counts=verdict_counts,
-        results=results,
+        created_at=run.created_at,
     )
 
 
@@ -154,9 +122,11 @@ def _run_to_batch_response(run: Run) -> BatchResponse:
     return BatchResponse(
         run_id=str(run.id),
         created_at=run.created_at,
+        status=run.status,
         total=run.total_prompts,
         verdict_counts=verdict_counts,
         results=results,
+        error=run.error,
     )
 
 
@@ -194,6 +164,7 @@ def get_history(limit: int = 20, db: Session = Depends(get_db)):
             HistoryItem(
                 run_id=str(run.id),
                 created_at=run.created_at,
+                status=run.status,
                 total_prompts=run.total_prompts,
                 verdict_counts=verdict_counts,
             )

@@ -41,16 +41,26 @@ class BatchRequest(BaseModel):
     )
 
 
+class BatchAcceptedResponse(BaseModel):
+    run_id: str
+    status: str
+    total: int
+    created_at: datetime
+
+
 class BatchResponse(BaseModel):
     run_id: str
     created_at: datetime
+    status: str
     total: int
     verdict_counts: Dict[str, int]
     results: List[EvaluateResponse]
+    error: Optional[str] = None
 
 
 class HistoryItem(BaseModel):
     run_id: str
     created_at: datetime
+    status: str
     total_prompts: int
     verdict_counts: Dict[str, int]
