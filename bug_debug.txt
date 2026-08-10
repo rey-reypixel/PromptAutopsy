@@ -295,3 +295,50 @@ make `/batch` asynchronous (return a job ID immediately, process in the
 background, poll for completion) rather than block a single HTTP
 request — this is arguably a better design regardless of the
 minikube-specific timing question.
+
+UPDATE — resolved. `/batch` is now async (see the async-batch work),
+which turned this from "does an HTTP client survive a 15+ minute
+request" into "does the background job eventually finish" — a much
+easier thing to test, since it's just cheap polling instead of holding
+a connection open. Re-ran the full 16-prompt suite through minikube
+with the async endpoint: `202 Accepted` in ~80ms, then polled
+`/api/report/{run_id}` every 20s. It completed successfully — status
+`completed`, all 16 results persisted — in roughly 14 minutes with
+zero pod restarts throughout. That's noticeably slower than Docker
+Compose's ~3 minutes for the same suite, consistent with less CPU
+headroom inside the minikube node (shared with the k8s control plane)
+plus general virtualization overhead, not a bug. One individual
+prompt's generation call took nearly 4 minutes on its own — CPU and
+health checks stayed active the whole time (confirmed via `docker
+stats` and passing liveness probes), so it was just a slow generation,
+not a stall.
+
+------------------------------------------------------------------------
+19. A second, separate database also predated Alembic (k8s Postgres)
+------------------------------------------------------------------------
+Symptom: after adding Alembic (see earlier entry), redeploying to
+minikube first failed with `DuplicateTable: relation "runs" already
+exists` (the migration tried to CREATE TABLE from scratch), and after
+navely running `alembic stamp head` to fix that, the *next* request
+failed with `UndefinedColumn: column "status" of relation "runs" does
+not exist`.
+Root cause: the minikube deployment has its own Postgres pod with its
+own PVC — a completely separate database instance from the Docker
+Compose one, that had *also* been running since before Alembic existed
+(created via the old `Base.metadata.create_all()` code path). It hit
+the exact same "adopting migrations into an existing database" problem
+as the dev DB, but being a separate instance meant fixing one didn't
+fix the other. The second error happened because I ran `alembic stamp
+head` immediately, which just records "this DB is at revision X" —
+it does *not* verify the table actually matches that revision's
+schema. I stamped a DB whose `runs` table still had the old (pre-
+status/error-columns) shape, so Alembic believed it was up to date
+when it wasn't.
+Fix: same as the dev DB — `ALTER TABLE runs ADD COLUMN status ...` /
+`ADD COLUMN error ...` to bring the actual schema in line *before*
+trusting the stamp. Lesson: `alembic stamp` is a claim, not a
+guarantee — always diff the real table structure (`\d runs`) against
+what the target migration expects before stamping a pre-existing
+database, and remember that every separate database instance (dev,
+each environment, each cluster) needs this adoption step done for it
+individually — fixing one does not fix the others.

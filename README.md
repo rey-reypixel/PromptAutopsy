@@ -220,11 +220,14 @@ kubectl get pods -n promptautopsy
 minikube service api -n promptautopsy --url
 ```
 
-All three pods reach `Running` and stay healthy, `/health` responds
-correctly through the cluster's `NodePort` service, and a single
-`/evaluate` request completes cleanly end-to-end (~110s cold, including
-model download) — verified on this machine. Getting there took fixing
-three real bugs, all documented in [`bug_debug.txt`](bug_debug.txt):
+All three pods reach `Running` and stay healthy, `/api/health` responds
+correctly through the cluster's `NodePort` service, a single
+`/api/evaluate` request completes cleanly end-to-end (~110s cold,
+including model download), and a full 16-prompt `/api/batch` run
+completes successfully — `status: "completed"`, all 16 results
+persisted, zero pod restarts. **Fully verified on this machine.**
+Getting there took fixing several real bugs, all documented in
+[`bug_debug.txt`](bug_debug.txt):
 
 - The model cache uses `emptyDir`, not a PVC. PyTorch's memory-mapped
   model loading over a PVC (backed by minikube's hostpath-provisioner)
@@ -238,19 +241,20 @@ three real bugs, all documented in [`bug_debug.txt`](bug_debug.txt):
   pod killed mid-request.
 - The memory limit is `4Gi`, not `3Gi` — a `/batch` run doing many
   sequential generations got `OOMKilled` at the lower limit.
+- `/batch` is asynchronous (see [Endpoints](#endpoints)), which turned
+  "does an HTTP client survive a 15-minute request" into "does the
+  background job eventually finish" — much easier to actually verify.
+- Each Postgres instance (Docker Compose's, minikube's) needed
+  Alembic adopted into it separately — `alembic stamp head` records a
+  claim, not a guarantee, so the real table columns have to actually
+  match before trusting the stamp. See `bug_debug.txt` #19.
 
-**Open question, not fully resolved:** even with all three fixes, a
-full 16-prompt `/batch` run didn't finish within 15 minutes when it was
-still a *synchronous* HTTP request — the pod stayed healthy throughout
-(0 restarts), so it looked like genuine sequential runtime on a small
-CPU-only model, not a crash. `/batch` is now asynchronous (see
-[Endpoints](#endpoints) — it returns immediately and you poll
-`/report/{run_id}` for status), which removes the client/probe-timeout
-pressure entirely, but whether a 16-prompt run actually finishes inside
-`minikube` given enough time is still unconfirmed. **Docker Compose is
-the verified path for running the full batch suite**; use the
-Kubernetes manifests for single evals or as an orchestration
-demonstration until this is chased further.
+A full batch run through minikube took roughly 14 minutes — noticeably
+slower than Docker Compose's ~3 minutes for the same suite, consistent
+with less CPU headroom inside the minikube node (shared with the k8s
+control plane), not a bug. **Docker Compose is still the faster path
+for iterating**; minikube is now a genuinely verified alternative, not
+just a structural demonstration.
 
 ## Known limitations
 
@@ -342,10 +346,9 @@ to run on GitHub's hosted runners.
 - [x] React frontend (dashboard, new-run form, live-polling run detail
       page) served from the same FastAPI container — API routes moved
       under `/api` to make room for it
-- [ ] Confirm a full `/batch` run (16 prompts, sequential) actually
-      finishes through `minikube` given enough time — no longer blocks
-      an HTTP request, but whether the background job itself completes
-      on this machine's `minikube` setup is still unconfirmed
+- [x] Confirm a full `/batch` run (16 prompts, sequential) actually
+      finishes through `minikube` — it does: `status: "completed"`,
+      all 16 results persisted, 0 pod restarts, ~14 minutes total
 - [ ] Optional pluggable API backend (Claude/OpenAI) behind the same
       `TargetModelBackend` interface, off by default since it isn't free
 
@@ -355,10 +358,10 @@ Batch runs, persistence (Postgres), object storage (MinIO), and the
 React frontend are built and verified via Docker Compose — including a
 full 16-prompt batch run watched live through the actual UI, with
 incremental result updates and correct polling termination. Kubernetes
-manifests are built and verified for single-request inference (the
-original storage bug is fixed); a full-suite `/batch` run through
-`minikube` is still an open question. Docker Compose remains the
-recommended path for running the full evaluation suite.
+manifests are fully verified too, including a complete 16-prompt
+`/batch` run through `minikube` (~14 minutes, 0 restarts). Docker
+Compose remains the faster path for day-to-day iteration; `minikube`
+is a genuinely working alternative, not just a structural demo.
 
 ---
 
