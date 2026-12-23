@@ -214,7 +214,7 @@ exhaustive.
 minikube start --driver=docker --memory=6000mb --cpus=4
 docker build -t promptautopsy-api:local .
 minikube image load promptautopsy-api:local
-minikube image load minio/minio:latest   # optional: avoids a slow re-pull
+minikube image load pgsty/minio:latest   # optional: avoids a slow re-pull
 kubectl apply -f k8s/
 kubectl get pods -n promptautopsy
 minikube service api -n promptautopsy --url

@@ -342,3 +342,16 @@ what the target migration expects before stamping a pre-existing
 database, and remember that every separate database instance (dev,
 each environment, each cluster) needs this adoption step done for it
 individually — fixing one does not fix the others.
+
+------------------------------------------------------------------------
+20. minio/minio can no longer be pulled from Docker Hub
+------------------------------------------------------------------------
+Symptom: `docker compose up` failed on a fresh machine with "pull access
+denied for minio/minio, repository does not exist". The quay.io copy
+asked for a login too. Nothing in this repo changed; the image went away
+upstream, and machines with a cached copy never noticed.
+Fix: switched docker-compose.yml and k8s/11-minio.yaml to `pgsty/minio`,
+a community build with the same server, CLI and ports. Verified with a
+full 16-prompt batch run end to end.
+Lesson: pin images to sources you can still pull, and re-test a clean
+`up` now and then, because a cached image hides this kind of break.
