@@ -355,3 +355,20 @@ a community build with the same server, CLI and ports. Verified with a
 full 16-prompt batch run end to end.
 Lesson: pin images to sources you can still pull, and re-test a clean
 `up` now and then, because a cached image hides this kind of break.
+
+------------------------------------------------------------------------
+21. Frontend catch-all route could serve files outside frontend_dist
+------------------------------------------------------------------------
+Symptom: with a built frontend present (i.e. the Docker image),
+`GET /%2Fetc/passwd` returned /etc/passwd, and `GET /..%2Fapp/db.py`
+returned the app's own source.
+Root cause: serve_frontend passed the client's path straight to
+os.path.join() and only checked that the result was a file. os.path.join
+discards the base when the second part is absolute, and it does not
+collapse "..", so percent-encoded slashes and dots escaped the folder.
+Fix: resolve the path first and serve it only if it is still inside
+frontend_dist; everything else falls back to index.html, same as any
+client-side route. Covered by tests/test_frontend.py.
+Lesson: "is it a file?" is not "is it one of my files?". The route was
+only registered when frontend_dist existed, so the test suite never
+touched it.
