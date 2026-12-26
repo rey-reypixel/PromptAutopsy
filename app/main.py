@@ -1,5 +1,6 @@
 import os
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -182,11 +183,29 @@ app.include_router(api)
 # API alone via `uvicorn app.main:app --reload` without `npm run build`).
 FRONTEND_DIST = os.path.join(os.path.dirname(__file__), "..", "frontend_dist")
 
-if os.path.isdir(FRONTEND_DIST):
 
-    @app.get("/{full_path:path}", include_in_schema=False)
+def resolve_frontend_file(root: str, requested: str) -> Path:
+    """Map a request path to a file inside `root`, else index.html.
+
+    The path is client-controlled: "../" segments and absolute paths
+    (e.g. a percent-encoded leading slash) must not escape `root`.
+    """
+    base = Path(root).resolve()
+    index = base / "index.html"
+    try:
+        candidate = (base / requested).resolve()
+        if candidate.is_relative_to(base) and candidate.is_file():
+            return candidate
+    except (OSError, ValueError):  # e.g. null bytes, over-long names
+        pass
+    return index
+
+
+def mount_frontend(target: FastAPI, root: str) -> None:
+    @target.get("/{full_path:path}", include_in_schema=False)
     def serve_frontend(full_path: str):
-        candidate = os.path.join(FRONTEND_DIST, full_path)
-        if full_path and os.path.isfile(candidate):
-            return FileResponse(candidate)
-        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))
+        return FileResponse(resolve_frontend_file(root, full_path))
+
+
+if os.path.isdir(FRONTEND_DIST):
+    mount_frontend(app, FRONTEND_DIST)
